@@ -1,0 +1,48 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      # One system without a free machine must not hold up the others.
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: mac-apple-silicon }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: mac-intel }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      # Puts Microsoft's runtime inside the program: nothing else to install.
+      RUSTFLAGS: ${{ contains(matrix.target, 'msvc') && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir partyline
+          cp README.md LICENSE THIRD-PARTY.txt partyline/
+          cd target/${{ matrix.target }}/release
+          if [ "${{ runner.os }}" = Windows ]; then
+            cp partyline.exe partyline-app.exe ../../../partyline/
+            cd ../../.. && 7z a partyline-${{ matrix.name }}.zip partyline
+          else
+            cp partyline ../../../partyline/
+            cd ../../.. && tar czf partyline-${{ matrix.name }}.tar.gz partyline
+          fi
+      - name: Upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" partyline-${{ matrix.name }}.* --clobber

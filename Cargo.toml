@@ -1,0 +1,65 @@
+[package]
+name = "partyline-ai"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.92"
+license-file = "LICENSE"
+publish = false
+description = "Partyline: an AI communication hub. Your Claude and ChatGPT chats in one window, and they can talk to each other."
+repository = "https://github.com/JordanLewis985/partyline-ai"
+keywords = ["mcp", "claude", "chatgpt", "codex", "agents"]
+categories = ["command-line-utilities"]
+default-run = "partyline"
+
+[lib]
+name = "partyline"
+path = "src/lib.rs"
+
+[[bin]]
+name = "partyline"
+path = "src/main.rs"
+
+[[bin]]
+name = "partyline-app"
+path = "src/app.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+getrandom = "0.3"
+iroh = "1.7"
+iroh-mdns-address-lookup = "0"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http = "1"
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rmcp = { version = "3.17", features = ["server", "macros", "schemars", "transport-io", "transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+subtle = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tao = "0.38"
+wry = "0.58"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"

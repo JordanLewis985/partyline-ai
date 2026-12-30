@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Partyline</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app" hidden>
+  <nav id="side" aria-label="Chats and rooms">
+    <header class="brand"><img src="/icon.svg" alt="" width="26" height="26"><span>Partyline</span></header>
+    <div class="lists">
+      <div id="sections"></div>
+      <section>
+        <h2>Together</h2>
+        <div id="rooms"></div>
+        <form id="new-room" class="new-room">
+          <input name="room" placeholder="New room" aria-label="Name of a new room" maxlength="40" autocomplete="off">
+          <button aria-label="Add room">+</button>
+        </form>
+      </section>
+    </div>
+    <div id="apps" class="apps"></div>
+    <button id="pipelines" class="side-button">Pipelines</button>
+    <button id="computers" class="side-button">Other computers</button>
+    <button id="settings" class="side-button">Settings</button>
+  </nav>
+  <main>
+    <header class="top">
+      <button id="menu" class="icon-button" aria-label="Show chats and rooms" aria-expanded="false">☰</button>
+      <h1 id="room-name"></h1>
+      <span id="where" class="where"></span>
+      <button id="delete-room" class="quiet"></button>
+    </header>
+    <p id="trouble" class="trouble" role="status" hidden></p>
+    <div id="log" class="log" tabindex="0" aria-label="Messages"></div>
+    <button id="to-end" class="to-end" hidden>New messages ↓</button>
+    <div id="run" class="run" role="status" hidden></div>
+    <form id="composer" class="composer">
+      <textarea id="text" rows="1" aria-label="Message" placeholder="Message"></textarea>
+      <div class="bar">
+        <span class="bar-label" id="ask-label">Ask</span>
+        <div id="chips" class="chips" role="group" aria-labelledby="ask-label"></div>
+        <select id="mode" class="mode" aria-label="What happens with your message"></select>
+        <span class="spacer"></span>
+        <button type="button" id="stop" class="stop" hidden>Stop</button>
+        <button id="send" class="send">Send</button>
+      </div>
+      <p id="send-error" class="send-error" role="alert" hidden></p>
+    </form>
+  </main>
+</div>
+<div id="locked" class="locked" hidden>
+  <img src="/icon.svg" alt="" width="56" height="56">
+  <h1>Open Partyline from its icon</h1>
+  <p>This page needs a key that the program adds for you. Start the Partyline app, or run <code>partyline open --browser</code> to use this browser.</p>
+</div>
+<dialog id="dialog"><button id="dialog-close" class="icon-button close" aria-label="Close">✕</button><div id="dialog-body"></div></dialog>
+<script src="/app.js"></script>
+</body>
+</html>

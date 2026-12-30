@@ -1,0 +1,51 @@
+Partyline Licence
+
+Copyright (c) 2026 JordanLewis985. All rights reserved.
+
+This is not an open source licence. You can see the source code so that you can
+check what the program does. That gives you no right to use the code.
+
+1. What you may do
+
+   You may download the official releases of Partyline from
+   https://github.com/JordanLewis985/partyline-ai/releases and run them,
+   unchanged and free of charge, on computers that you use.
+
+2. What you may not do without written permission from the copyright holder
+
+   a. Copy, publish, share, host, sell, rent or sublicense Partyline, its source
+      code or any part of either, in any form.
+   b. Change, translate or port Partyline, or make anything that is based on it
+      or contains any part of it.
+   c. Build Partyline from its source code, or use its source code, texts, design
+      or documentation in another product or project.
+   d. Take the released program apart to get at its code.
+   e. Use the source code to train, fine-tune or test a machine learning model,
+      or have an AI system make a copy or an imitation of it.
+   f. Remove or change this licence or the copyright notice.
+
+   GitHub's terms let its users view this repository and fork it on GitHub. They
+   get no other rights from that. Nothing here limits a right that the law gives
+   you and that cannot be excluded.
+
+3. When it ends
+
+   Your permission ends by itself when you break this licence. You then have to
+   delete every copy that you have.
+
+4. Software by others
+
+   Partyline contains software by others, under licences of their own. This
+   licence does not change those. They are in THIRD-PARTY.txt.
+
+5. Which versions
+
+   This licence is for version 0.4.0 and everything after it.
+
+6. No warranty
+
+   PARTYLINE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+   PURPOSE AND NONINFRINGEMENT. AS FAR AS THE LAW ALLOWS, THE COPYRIGHT HOLDER IS
+   NOT LIABLE FOR ANY CLAIM, DAMAGE OR OTHER LIABILITY THAT COMES FROM PARTYLINE
+   OR ITS USE.
