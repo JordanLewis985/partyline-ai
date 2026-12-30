@@ -148,11 +148,22 @@ dialog p { margin: 0 0 10px; overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; flex-wrap: wrap; }
 .row .row { margin: 0; }
 .row.field { display: grid; grid-template-columns: 130px minmax(0, 1fr); }
-.field input[type="text"], .field input[type="number"], dialog textarea { width: 100%; border: 1px solid var(--line); background: var(--field); border-radius: 7px; padding: 6px 9px; }
+.field select { width: 100%; }
+.field input[type="text"], .field input[type="password"], .field input[type="number"], dialog textarea { width: 100%; border: 1px solid var(--line); background: var(--field); border-radius: 7px; padding: 6px 9px; }
 dialog textarea { font: 13px/1.45 ui-monospace, Consolas, monospace; resize: vertical; overflow-wrap: anywhere; }
 .ai-setting { border-top: 1px solid var(--line); padding: 12px 0 2px; }
 .ai-setting label.on { font-weight: 600; }
 .error { color: var(--bad); }
+.add-ai { display: block; margin: 0 0 6px; border: 1px dashed var(--line); border-radius: 8px; background: none; padding: 7px 10px; text-align: left; font-weight: 600; }
+.add-ai:hover { background: var(--hover); }
+.offer { border-top: 1px solid var(--line); padding: 10px 0; }
+.offer-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.offer-line > :first-child { flex: 1 1 190px; min-width: 0; }
+.offer-line .note { display: block; }
+.offer-line .row { margin: 0; justify-content: flex-end; }
+.offer-line .row .error:empty, .panel .row .error:empty { display: none; }
+.panel .field:not(.row) { margin: 0 0 10px; }
+.panel { margin: 10px 0 2px; padding: 12px 14px 4px; border-radius: 9px; background: var(--side); }
 
 @media (max-width: 720px) {
   #app { grid-template-columns: minmax(0, 1fr); }

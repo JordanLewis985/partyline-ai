@@ -9,7 +9,7 @@
 pub(crate) mod chatgpt;
 mod claude;
 mod locate;
-mod openai;
+pub(crate) mod openai;
 mod original;
 
 use std::collections::{HashMap, VecDeque};
@@ -211,7 +211,14 @@ async fn work(
         let Some(config) = hub.config().agents.get(&agent).cloned() else {
             return;
         };
-        if session.as_ref().is_some_and(|(used, _)| *used != config) {
+        let same_key = |s: &Session| match s {
+            Session::Openai(s) => s.has_key_of(&agent, &config),
+            _ => true,
+        };
+        if session
+            .as_ref()
+            .is_some_and(|(used, s)| *used != config || !same_key(s))
+        {
             session = None;
         }
         // Switched off after it was asked.
@@ -555,7 +562,7 @@ impl Session {
             AgentKind::Chatgpt => Session::Chatgpt(Box::new(
                 chatgpt::Chatgpt::open(config, &system, extra).await?,
             )),
-            AgentKind::Openai => Session::Openai(openai::Openai::open(config, system)?),
+            AgentKind::Openai => Session::Openai(openai::Openai::open(id, config, system)?),
         })
     }
 

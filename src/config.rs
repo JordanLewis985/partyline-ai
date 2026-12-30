@@ -41,8 +41,8 @@ pub struct AgentConfig {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Name of the environment variable that holds the key. The key itself is
-    /// never written to disk by Partyline.
+    /// Name of the environment variable that holds the key, for whoever does
+    /// not want it saved. One that is pasted in the window is in `keys`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
 }
@@ -79,6 +79,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,
     pub agents: BTreeMap<String, AgentConfig>,
+    /// The added AIs that were taken out again, and where they were. Their chats
+    /// are still there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removed: BTreeMap<String, String>,
     #[serde(default = "pipeline::examples")]
     pub pipelines: Vec<Pipeline>,
 }
@@ -135,6 +139,7 @@ impl Config {
                 ("claude".to_string(), agent(AgentKind::Claude, "Claude")),
                 ("chatgpt".to_string(), agent(AgentKind::Chatgpt, "ChatGPT")),
             ]),
+            removed: BTreeMap::new(),
             pipelines: pipeline::examples(),
         }
     }

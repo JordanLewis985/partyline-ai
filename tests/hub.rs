@@ -176,6 +176,11 @@ impl Hub {
         )
     }
 
+    async fn delete_as(&self, key: &str, path: &str) -> u16 {
+        let request = self.http.delete(self.url(path)).bearer_auth(key);
+        request.send().await.unwrap().status().as_u16()
+    }
+
     async fn get(&self, path: &str) -> Value {
         let (status, body) = self.get_as(&self.owner, path).await;
         assert_eq!(status, 200, "{path}: {body}");
@@ -1053,4 +1058,150 @@ async fn an_app_only_gets_the_answer_to_its_own_message() {
     hub.wait_for(&chat, 3).await;
     let (status, body) = hub.post_as(&hub.owner, "/api/op", wait).await;
     assert_eq!(status, 400, "an app read a private answer: {body}");
+}
+
+/// A pretend service that wants a key, with one model that costs money.
+async fn pretend_service() -> String {
+    use axum::http::{HeaderMap, StatusCode};
+    type Answer = Result<String, (StatusCode, String)>;
+    fn check(headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+        match headers.get("authorization").map(|v| v.as_bytes()) {
+            Some(b"Bearer good-key") => Ok(()),
+            _ => Err((
+                StatusCode::BAD_REQUEST,
+                r#"[{"error":{"message":"Please pass a valid API key"}}]"#.into(),
+            )),
+        }
+    }
+    async fn models(headers: HeaderMap) -> Answer {
+        check(&headers)?;
+        let models = ["text-embedding-x", "paid", "models/free"].map(|id| json!({ "id": id }));
+        Ok(json!({ "data": models }).to_string())
+    }
+    async fn chat(headers: HeaderMap, Json(body): Json<Value>) -> Answer {
+        check(&headers)?;
+        if body["model"] == "busy" {
+            let text = r#"{"error":"slow down"}"#.into();
+            return Err((StatusCode::TOO_MANY_REQUESTS, text));
+        }
+        if body["model"] == "whole" {
+            let answer = json!({ "choices": [{ "message": { "content": "in one go" } }] });
+            return Ok(answer.to_string());
+        }
+        if body["model"] == "paid" {
+            let text = r#"{"message":"Out of credits"}"#.into();
+            return Err((StatusCode::PAYMENT_REQUIRED, text));
+        }
+        let content =
+            json!([{ "type": "thinking", "thinking": [] }, { "type": "text", "text": "hello " }]);
+        let list = json!({ "choices": [{ "delta": { "content": content } }] });
+        let plain = json!({ "choices": [{ "delta": { "content": "you" } }] });
+        Ok(format!("data: {list}\n\ndata: {plain}\n\ndata: [DONE]\n\n"))
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/v1/models", axum::routing::get(models))
+        .route("/v1/chat/completions", post(chat));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    address
+}
+
+#[tokio::test]
+async fn an_ai_is_added_with_a_key_and_removed_again() {
+    let hub = Hub::start("a", "b").await;
+    let service = pretend_service().await;
+    let wanted = |key: &str, model: &str| json!({ "base_url": service, "name": "Helper", "key": key, "model": model });
+    let error = |answer: (u16, Value)| {
+        assert_eq!(answer.0, 400);
+        answer.1["error"].as_str().unwrap().to_string()
+    };
+    let owner = hub.owner.as_str();
+    let add =
+        async |key: &str, model: &str| hub.post_as(owner, "/local/ais", wanted(key, model)).await;
+
+    assert_eq!(error(add("", "").await), "this one needs a key");
+    assert!(error(add("bad-key", "").await).starts_with("this key was not accepted"));
+    let (_, answer) = add(" 'good-key'\n", "").await;
+    let ids: Vec<_> = answer["choose"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["id"])
+        .collect();
+    assert_eq!(ids, ["paid", "free"]);
+    assert!(error(add("good-key", "paid").await).contains("no credit yet"));
+    let (_, answer) = add("good-key", "free").await;
+    assert_eq!(answer["id"], "helper");
+    // A second one from there needs no key, and gets its own name.
+    let (_, answer) = add("", "other").await;
+    assert_eq!(answer["id"], "helper-2");
+
+    let config = std::fs::read_to_string(hub.home.join("config.json")).unwrap();
+    let (_, state) = hub.get_as(&hub.owner, "/local/info").await;
+    assert!(!config.contains("good-key") && !state.to_string().contains("good-key"));
+    let room = hub.new_chat("helper").await;
+    hub.post("/api/messages", json!({ "room": room, "text": "hi" }))
+        .await;
+    let messages = hub.wait_for(&room, 2).await;
+    assert_eq!(messages[1]["text"], "hello you");
+
+    // One from somewhere else does not get the chats of one that was removed.
+    assert_eq!(add("", "third").await.1["id"], "helper-3");
+    assert_eq!(hub.delete_as(owner, "/local/ais/helper-3").await, 200);
+    let elsewhere = json!({ "base_url": pretend_ai().await, "name": "Helper 3", "model": "x" });
+    let (_, answer) = hub.post_as(owner, "/local/ais", elsewhere).await;
+    assert_eq!(answer["id"], "helper-3-2");
+    assert_eq!(hub.delete_as(owner, "/local/ais/helper-3-2").await, 200);
+    assert_eq!(add("", "third").await.1["id"], "helper-3");
+
+    // One that is busy is added all the same.
+    let (_, answer) = add("", "busy").await;
+    assert!(answer["id"].is_string() && answer["note"].as_str().unwrap().contains("slow down"));
+    // One that sends no stream works too.
+    let (_, answer) = add("", "whole").await;
+    let room = hub.new_chat(answer["id"].as_str().unwrap()).await;
+    hub.post("/api/messages", json!({ "room": room, "text": "hi" }))
+        .await;
+    assert_eq!(hub.wait_for(&room, 2).await[1]["text"], "in one go");
+
+    // Guests can do none of this.
+    let body = wanted("good-key", "free");
+    assert_eq!(hub.post_as(&hub.guest, "/local/ais", body).await.0, 403);
+    assert_eq!(
+        hub.post_as(&hub.guest, "/local/sign-in", json!({})).await.0,
+        403
+    );
+    assert_eq!(hub.get_as(&hub.guest, "/local/ais/helper").await.0, 403);
+    assert_eq!(hub.delete_as(&hub.guest, "/local/ais/helper").await, 403);
+
+    assert_eq!(hub.delete_as(&hub.owner, "/local/ais/claude").await, 400);
+    assert_eq!(hub.delete_as(&hub.owner, "/local/ais/helper").await, 200);
+    let (_, info) = hub.get_as(&hub.owner, "/local/info").await;
+    assert!(!info["agents"].to_string().contains("\"helper\""));
+    let saved = std::fs::read_to_string(hub.home.join("keys.json")).unwrap();
+    assert!(!saved.contains("\"helper\""), "its key is still there");
+
+    // Someone who was not sent to the sign-in page cannot come back from it.
+    let page = hub.post("/local/sign-in", json!({})).await;
+    assert!(
+        page["page"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://openrouter.ai/auth?")
+    );
+    let back = format!(
+        "http://127.0.0.1:{}/signed-in?code=x&state=guessed",
+        hub.port
+    );
+    let text = hub
+        .http
+        .get(back)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains("did not work"));
 }

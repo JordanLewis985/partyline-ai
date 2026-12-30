@@ -370,19 +370,27 @@ function drawLive(agent) {
 
 function drawEmpty() {
   const own = agentOf(partner(room));
+  const addOne = !state.guest && !info.joined
+    && h("p", {}, h("button", { className: "secondary", onclick: () => addDialog().catch(showProblem) }, "Add another AI"));
   if (own) {
+    // One of the apps that could ask it something.
+    const app = enabled().find((a) => a.found && a.kind !== "openai");
     return h("div", { className: "empty" },
       h("h2", {}, `New chat with ${own.label}`),
-      own.found
+      own.kind === "openai"
+        ? h("p", {}, `Only you and ${own.label} are in it.${app ? ` Your other AIs can ask it something too: write “ask ${own.label} what it thinks” in a chat with ${app.label}.` : ""}`)
+        : own.found
         ? h("p", {}, `Only you and ${own.label} are in it. It can still talk to your other AIs and chats: write “ask ${enabled().find((a) => a.id !== own.id)?.label || own.label} what it thinks”, or “ask my chat about the logo what we decided”.`)
-        : h("p", {}, `${own.label} was not found on this computer. Install the app and sign in, or switch it off in Settings.`));
+        : h("p", {}, `${own.label} was not found on this computer. Install the app and sign in, or switch it off in Settings.`),
+      !own.found && addOne);
   }
   const ready = enabled().filter((a) => a.found).map((a) => a.label);
   const missing = enabled().filter((a) => !a.found).map((a) => a.label);
   return h("div", { className: "empty" },
     h("h2", {}, "Say something to the room"),
     ready.length > 0 && h("p", {}, `${ready.join(" and ")} will answer, and can read each other's answers.`),
-    missing.length > 0 && h("p", {}, `${missing.join(" and ")} was not found on ${info.joined || "this computer"}. Install the app and sign in, or switch it off in Settings.`));
+    missing.length > 0 && h("p", {}, `${missing.join(" and ")} was not found on ${info.joined || "this computer"}. Install the app and sign in, or switch it off in Settings.`),
+    ready.length === 0 && addOne);
 }
 
 const log = $("log");
@@ -523,6 +531,7 @@ function drawRooms() {
   $("sections").replaceChildren(...(state.guest
     ? [h("p", { className: "note" }, `Your own chats are back when you leave ${info.joined || "the other computer"}.`)]
     : enabled().map(drawSection)));
+  $("add-ai").hidden = Boolean(state.guest || info.joined);
   $("rooms").replaceChildren(...state.rooms.map((name) => listButton(name, name)));
   // The buttons are new, and whoever uses the keyboard should not notice.
   if (focused) lists.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -1087,7 +1096,10 @@ $("delete-room").addEventListener("click", () => {
 // ---- windows on top ------------------------------------------------------
 
 const dialog = $("dialog");
+/** The window for adding an AI, while it is open. */
+let adding;
 function openDialog(title, ...content) {
+  adding = undefined;
   $("dialog-body").replaceChildren(h("h2", {}, title), ...content.filter(Boolean));
   if (!dialog.open) dialog.showModal();
 }
@@ -1116,7 +1128,7 @@ function action(label, className, run) {
     try {
       await run(button);
     } catch (problem) {
-      error.textContent = problem.message;
+      error.textContent = `${problem.message[0].toUpperCase()}${problem.message.slice(1)}`;
     } finally {
       button.disabled = false;
     }
@@ -1298,9 +1310,8 @@ $("computers").addEventListener("click", () => computersDialog().catch(showProbl
 async function settingsDialog() {
   info = await getJson("/local/info");
   const save = (body) => postJson("/local/settings", body);
-  const field = (label, props, body) => {
+  const field = (label, props, body, input = h("input", props)) => {
     const error = h("p", { className: "error", role: "alert" });
-    const input = h("input", props);
     input.addEventListener("change", async () => {
       try {
         await save(body(input.value));
@@ -1310,6 +1321,12 @@ async function settingsDialog() {
       }
     });
     return h("div", {}, h("label", { className: "row field" }, label, input), error);
+  };
+  const modelField = (a) => {
+    const choice = h("select", {}, h("option", { value: a.model }, a.model));
+    const note = h("p", { className: "note" });
+    listModels(a.id, choice, note, a.model);
+    return h("div", {}, field("Model", {}, (v) => ({ agent: { id: a.id, model: v } }), choice), note);
   };
   openDialog("Settings",
     field("Your name", { type: "text", value: info.human, maxlength: "32" }, (v) => ({ human_name: v })),
@@ -1326,9 +1343,23 @@ async function settingsDialog() {
           return h("div", { className: "ai-setting" },
             h("label", { className: "row on" }, box_, a.label),
             !a.found && h("p", { className: "error" }, "Its program was not found on this computer."),
-            field("Model", { type: "text", value: a.model || "", placeholder: "Same as in its own app" },
-              (v) => ({ agent: { id: a.id, model: v } })));
-        })),
+            a.kind === "openai"
+              ? modelField(a)
+              : field("Model", { type: "text", value: a.model || "", placeholder: "Same as in its own app" },
+                (v) => ({ agent: { id: a.id, model: v } })),
+            a.kind === "openai" && action("Remove", "secondary", async (button) => {
+              if (button.textContent === "Remove") {
+                button.textContent = "Really remove?";
+                button.after(h("span", { className: "note" }, "This erases its key. Your chats with it are kept but hidden, until you add it again."));
+                return;
+              }
+              await call("DELETE", `/local/ais/${encodeURIComponent(a.id)}`);
+              await loadState();
+              if (partner(room) === a.id) await openRoom(firstRoom());
+              await settingsDialog();
+            }));
+        }),
+        h("div", { className: "row" }, h("button", { className: "secondary", onclick: () => addDialog().catch(showProblem) }, "Add an AI"))),
     h("h3", {}, "Use Partyline from the AI apps themselves"),
     h("p", {}, "Adds Partyline to the Claude and ChatGPT apps on this computer. After that you can write \"ask ChatGPT what it thinks\" in a Claude chat, and the other way round."),
     action("Connect my AI apps", "primary", (button) => connectApps(button, false)),
@@ -1336,6 +1367,18 @@ async function settingsDialog() {
     h("p", { id: "connect-result", role: "status" }),
     h("p", { className: "note" }, `Version ${info.version}. Settings are in ${info.settings_file}`));
 }
+/** Fills a list with the models an AI could use, and says in the note how that goes. */
+async function listModels(id, list, note, chosen) {
+  note.textContent = "Getting the list of models";
+  try {
+    const models = await getJson(`/local/ais/${encodeURIComponent(id)}`);
+    list.append(...models.filter((m) => m.id !== chosen).map((m) => h("option", { value: m.id }, m.id)));
+    note.textContent = "";
+  } catch (problem) {
+    note.textContent = `The other models could not be listed: ${problem.message}`;
+  }
+}
+
 async function connectApps(button, remove) {
   const { apps } = await postJson("/local/connect", { remove });
   const lines = apps.map((a) => a.problem ? `${a.app}: ${a.problem}` : `${a.app}: ${remove ? "removed" : "connected"}`);
@@ -1343,6 +1386,225 @@ async function connectApps(button, remove) {
   $("connect-result").replaceChildren(...lines.flatMap((l) => [l, h("br")]));
 }
 $("settings").addEventListener("click", () => settingsDialog().catch(showProblem));
+
+// ---- adding an AI --------------------------------------------------------
+
+const link = (text, href) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+const gigabytes = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
+
+/** Leads to the first chat with an AI that was just added. */
+async function startWith(id) {
+  closeDialog();
+  await loadState();
+  await openRoom(`new:${id}`);
+  box.focus();
+}
+
+/** Adds it, or lets the person say which model it should be. */
+async function addAi(wanted, panel) {
+  const mine = adding;
+  // Trying it takes a moment, and the person may be doing something else by then.
+  const here = () => adding === mine && dialog.open && panel.isConnected;
+  let answer;
+  try {
+    answer = await postJson("/local/ais", wanted);
+  } catch (problem) {
+    if (here()) throw problem;
+    return showProblem(new Error(`The AI was not added: ${problem.message}`));
+  }
+  if (answer.id) {
+    await (here() ? startWith(answer.id) : loadState());
+    if (answer.note) showProblem(new Error(answer.note));
+    return;
+  }
+  if (!here()) return showProblem(new Error("The AI was not added yet. Try again and choose a model."));
+  const byHand = !answer.choose.length;
+  const model = byHand
+    ? h("input", { type: "text", "aria-label": "Name of the model", placeholder: "Name of the model" })
+    : h("select", { "aria-label": "Model" }, ...answer.choose.map((m) => h("option", { value: m.id }, m.id)));
+  panel.replaceChildren(
+    h("p", {}, byHand ? "It answers, but does not say which models it has. Which one do you want?" : "It works. Which model do you want?"),
+    h("div", { className: "field" }, model),
+    action("Add it", "primary", () => {
+      if (!model.value.trim()) throw new Error("Write the name of the model.");
+      return addAi({ ...wanted, model: model.value }, panel);
+    }));
+  model.focus();
+}
+
+/** Where a key goes. Pasting it is enough. */
+function keyPanel(service) {
+  const panel = h("div", { className: "panel" });
+  const input = h("input", { type: "password", autocomplete: "off", spellcheck: "false", "aria-label": `Key for ${service.name}`, placeholder: "Paste the key here" });
+  const go = action("Add", "primary", async (button) => {
+    button.textContent = "Trying it";
+    try {
+      await addAi({ service: service.id, key: input.value }, panel);
+    } finally {
+      button.textContent = "Add";
+      input.select();
+    }
+  });
+  const press = () => go.querySelector("button").click();
+  // A new key takes the place of one that did not work.
+  input.addEventListener("paste", () => {
+    input.select();
+    setTimeout(press);
+  });
+  input.addEventListener("keydown", (e) => e.key === "Enter" && press());
+  panel.append(
+    h("p", {}, "1. ", link(`Make a key at ${service.name}`, service.key_page), " and copy it."),
+    h("p", {}, "2. Paste it here. That is all."),
+    h("div", { className: "field" }, input),
+    go);
+  setTimeout(() => input.focus());
+  return panel;
+}
+
+/** OpenRouter lets people in without a key. */
+function signInPanel(service, problem) {
+  const open = async () => {
+    const { page } = await postJson("/local/sign-in");
+    window.open(page, "_blank", "noopener");
+    panel.replaceChildren(
+      h("p", { className: "typing", role: "status" }, "Sign in on the page that opened in your browser and allow Partyline. This goes on by itself"),
+      action("Open the page again", "secondary", open),
+      byKey);
+  };
+  const byKey = h("p", {}, h("button", { className: "link", onclick: () => openPanel(service, "key", keyPanel) }, "Use a key instead"));
+  const panel = h("div", { className: "panel" },
+    problem && h("p", { className: "error", role: "alert" }, `That did not work: ${problem}`),
+    action(problem ? "Try again" : "Open the sign-in page", "primary", open),
+    byKey);
+  if (!problem) open().catch(showProblem);
+  return panel;
+}
+
+/** For a second model of a service that is connected already. */
+function modelPanel(service) {
+  const list = h("datalist", { id: "more-models" });
+  const note = h("p", { className: "note" });
+  listModels(service.added, list, note);
+  const model = h("input", { type: "text", list: list.id, "aria-label": "Model", placeholder: "Click to see the models, or type to search" });
+  const panel = h("div", { className: "panel" });
+  panel.append(
+    h("p", {}, `It is added next to the ${service.name} you have, with the same key.`),
+    h("div", { className: "field" }, model, list), note,
+    action("Add it", "primary", () => {
+      if (!model.value.trim()) throw new Error("Choose a model first.");
+      return addAi({ service: service.id, model: model.value }, panel);
+    }));
+  setTimeout(() => model.focus());
+  return panel;
+}
+
+function otherPanel() {
+  const input = (label, props) => {
+    const el = h("input", { autocomplete: "off", spellcheck: "false", ...props });
+    return [el, h("label", { className: "row field" }, label, el)];
+  };
+  const [address, addressRow] = input("Address", { type: "text", placeholder: "https://.../v1" });
+  const [aiKey, keyRow] = input("Key, if it has one", { type: "password" });
+  const [name, nameRow] = input("Name", { type: "text", maxlength: "32", placeholder: "What you want to call it" });
+  const panel = h("div", { className: "panel" });
+  panel.append(
+    h("p", {}, "Nearly every AI service and program has an “OpenAI-compatible” address. That is the one to use."),
+    addressRow, keyRow, nameRow,
+    action("Add", "primary", () => addAi({ base_url: address.value, key: aiKey.value, name: name.value }, panel)));
+  setTimeout(() => address.focus());
+  return panel;
+}
+
+/** One line in the list, with what belongs to it below when it is open. */
+function offer(id, name, about, ...buttons) {
+  return h("div", { className: "offer" },
+    h("div", { className: "offer-line" },
+      h("div", {}, h("strong", {}, name), about && h("span", { className: "note" }, about)),
+      h("div", { className: "row" }, ...buttons.filter(Boolean))),
+    adding.open?.id === id && adding.open.panel);
+}
+
+/** Opens what belongs to a line, or closes it when it was open. */
+function openPanel(service, kind, make) {
+  const { open } = adding;
+  const same = open?.id === service.id && open.kind === kind;
+  adding.open = same ? undefined : { id: service.id, kind, panel: make(service) };
+  drawOffers();
+}
+
+function drawOffers() {
+  const { offers, body } = adding;
+  const held = body.contains(document.activeElement) ? document.activeElement : undefined;
+  const added = (id) => info.agents.find((a) => a.id === id)?.enabled
+    ? h("button", { className: "secondary", onclick: () => startWith(id).catch(showProblem) }, "New chat")
+    : h("button", { className: "primary", onclick: () => postJson("/local/settings", { agent: { id, enabled: true } }).then(() => startWith(id)).catch(showProblem) }, "Switch on");
+  const apps = info.agents.filter((a) => a.kind !== "openai").map((a) =>
+    offer(a.id, a.label,
+      a.found ? "Uses the app you are signed in to. No key needed." : "Install the app and sign in. Then it is here by itself.",
+      !a.found
+        ? link("Get the app", a.kind === "claude" ? "https://claude.ai/download" : "https://chatgpt.com/download")
+        : added(a.id)));
+  const models = offers.programs.flatMap((p) => p.models.map((m) => ({ ...m, program: p })));
+  const local = models.map((m) => {
+    const id = `${m.program.base_url} ${m.id}`;
+    const about = [m.program.program, m.cloud ? "runs in its cloud, not here" : m.size && gigabytes(m.size)].filter(Boolean).join(", ");
+    const add = action("Add", "primary", () => addAi({ base_url: m.program.base_url, model: m.id }, body));
+    return offer(id, m.name, about, m.added ? added(m.added) : add);
+  });
+  const empty = offers.programs.filter((p) => !p.models.length);
+  const services = offers.services.map((s) => offer(s.id, s.name, s.about,
+    s.added && added(s.added),
+    s.added && h("button", { className: "secondary", onclick: () => openPanel(s, "model", modelPanel) }, "Another model"),
+    h("button", { className: s.added ? "secondary" : "primary", onclick: () => (s.id === "openrouter" ? openPanel(s, "sign-in", signInPanel) : openPanel(s, "key", keyPanel)) },
+      s.added ? "New key" : s.id === "openrouter" ? "Sign in" : "Add")));
+  body.replaceChildren(...[
+    ...apps,
+    h("h3", {}, "On this computer"),
+    ...local,
+    ...empty.map((p) => h("p", { className: "note" }, `${p.program} is running but has no model yet. Choose one there and write it a message. It shows up here when it is ready.`)),
+    !offers.programs.length && h("p", { className: "note" }, "Private and free, but it needs a good graphics card. Install ", link("Ollama", "https://ollama.com/download"), ", choose a model there and write it a message. It then shows up here by itself. LM Studio, Jan and others work too, once their local server is on."),
+    h("h3", {}, "Online"),
+    ...services,
+    offer("other", "Another one", "Anything with an address.",
+      h("button", { className: "secondary", onclick: () => openPanel({ id: "other" }, "address", otherPanel) }, "Add")),
+  ].filter(Boolean));
+  held?.focus({ preventScroll: true });
+}
+
+async function addDialog() {
+  const body = h("div", {}, h("p", { className: "note" }, "Looking around"));
+  openDialog("Add an AI", body);
+  const mine = { body };
+  adding = mine;
+  let shown;
+  while (adding === mine && dialog.open) {
+    let offers;
+    try {
+      info = await getJson("/local/info");
+      offers = await getJson("/local/ais");
+    } catch {
+      // The hub may be starting again. It is worth looking on.
+      if (!shown) body.textContent = "Connecting to the hub";
+      await new Promise((r) => setTimeout(r, 2500));
+      continue;
+    }
+    if (adding !== mine || !dialog.open) return;
+    // Back from signing in.
+    const back = offers.services.find((s) => s.id === "openrouter");
+    const cameBack = mine.offers && mine.offers.came_back !== offers.came_back;
+    if (cameBack && mine.open?.kind === "sign-in") {
+      if (!offers.problem) return startWith(back.added);
+      mine.open.panel = signInPanel(back, offers.problem);
+    }
+    const now = JSON.stringify([offers, info.agents]);
+    mine.offers = offers;
+    // Only what is new is drawn, so that nothing moves while someone types.
+    if (now !== shown) drawOffers();
+    shown = now;
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+}
+$("add-ai").addEventListener("click", () => addDialog().catch(showProblem));
 
 // ---- start ---------------------------------------------------------------
 

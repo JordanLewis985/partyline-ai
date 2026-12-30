@@ -21,6 +21,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::add;
 use crate::agents::{chatgpt, find_program, forget_programs};
 use crate::config::{AgentConfig, AgentKind, Config};
 use crate::connect;
@@ -34,6 +35,8 @@ use crate::pipeline::{MAX_PIPELINES, Pipeline};
 /// A hub that was started by an app, not by a person, closes after this.
 const BACKGROUND_IDLE: Duration = Duration::from_secs(30 * 60);
 const CODE_LIFE: Duration = Duration::from_secs(120);
+/// Making a new account takes a while.
+const SIGN_IN_LIFE: Duration = Duration::from_secs(60 * 60);
 /// Set by a hub that passes a request on to the one it has joined.
 pub const COMPUTER_HEADER: &str = "x-partyline-computer";
 
@@ -64,11 +67,22 @@ pub struct App {
     next: watch::Sender<Phase>,
     /// Codes that let one page in, once.
     codes: std::sync::Mutex<Vec<(String, Instant)>>,
+    signing_in: std::sync::Mutex<SigningIn>,
     /// Ends the endless answers, so that open windows notice a restart.
     closing: CancellationToken,
 }
 
 type Shared = Arc<App>;
+
+/// Sign-ins at OpenRouter that went to the browser.
+#[derive(Default)]
+struct SigningIn {
+    /// What comes back with the person, our secret, and when they went.
+    open: Vec<(String, String, Instant)>,
+    problem: Option<String>,
+    /// How many came back, so that the window sees when one did.
+    came_back: u32,
+}
 
 pub struct ApiError(StatusCode, String);
 
@@ -155,6 +169,7 @@ async fn run_once(door: Door, config: Config, background: bool) -> Result<Phase>
         host: Mutex::new(None),
         next,
         codes: Default::default(),
+        signing_in: Default::default(),
         closing: CancellationToken::new(),
     });
     if config.share && app.guest.is_none() {
@@ -275,6 +290,9 @@ fn router(app: Shared) -> Router {
     let local = Router::new()
         .route("/local/info", get(local_info))
         .route("/local/settings", post(settings))
+        .route("/local/ais", get(offers).post(add_ai))
+        .route("/local/sign-in", post(sign_in))
+        .route("/local/ais/{id}", get(ai_models).delete(remove_ai))
         .route("/local/connect", post(connect_apps))
         .route("/local/share", post(share))
         .route("/local/invite/reset", post(reset_invite))
@@ -289,6 +307,7 @@ fn router(app: Shared) -> Router {
         .merge(chat_mcp)
         .route("/local/ping", get(ping))
         .route("/local/enter", post(enter))
+        .route("/signed-in", get(signed_in))
         .route(
             "/",
             get(|| page("text/html; charset=utf-8", include_str!("../ui/index.html"))),
@@ -912,16 +931,123 @@ async fn settings(
             }
             if let Some(model) = &change.model {
                 let model = model.trim();
-                // It becomes part of a command line.
-                let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/[]".contains(c);
-                if model.starts_with('-') || !model.chars().all(plain) || model.len() > 80 {
-                    anyhow::bail!("that does not look like a model name");
+                if agent.kind == AgentKind::Openai {
+                    add::check_model(model)?;
+                    if model.is_empty() {
+                        anyhow::bail!("this one needs the name of a model");
+                    }
+                } else {
+                    // It becomes part of a command line.
+                    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/[]".contains(c);
+                    if model.starts_with('-') || !model.chars().all(plain) || model.len() > 80 {
+                        anyhow::bail!("that does not look like a model name");
+                    }
                 }
                 agent.model = (!model.is_empty()).then(|| model.to_string());
             }
         }
         Ok(())
     })?;
+    Ok(Json(json!({})))
+}
+
+/// The AIs that can be added.
+async fn offers(State(app): State<Shared>, Extension(role): Extension<Role>) -> Api {
+    owner_only(role)?;
+    let mut offers = add::offers(&app.hub.config()).await;
+    let signing_in = app.signing_in.lock().unwrap_or_else(|e| e.into_inner());
+    offers["problem"] = json!(signing_in.problem);
+    offers["came_back"] = json!(signing_in.came_back);
+    Ok(Json(offers))
+}
+
+async fn sign_in(State(app): State<Shared>, Extension(role): Extension<Role>) -> Api {
+    owner_only(role)?;
+    not_joined(&app)?;
+    let (state, secret, page) = add::sign_in(app.hub.config().port);
+    let mut signing_in = app.signing_in.lock().unwrap_or_else(|e| e.into_inner());
+    signing_in.problem = None;
+    let open = &mut signing_in.open;
+    open.retain(|(_, _, went)| went.elapsed() < SIGN_IN_LIFE);
+    open.push((state, secret, Instant::now()));
+    Ok(Json(json!({ "page": page })))
+}
+
+#[derive(Deserialize)]
+struct SignedIn {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    state: String,
+}
+
+/// Where the browser comes back to. Only whoever was sent there by this hub has
+/// the right state, and it works once.
+async fn signed_in(State(app): State<Shared>, Query(back): Query<SignedIn>) -> Response {
+    let secret = {
+        let mut signing_in = app.signing_in.lock().unwrap_or_else(|e| e.into_inner());
+        let open = &mut signing_in.open;
+        open.retain(|(_, _, went)| went.elapsed() < SIGN_IN_LIFE);
+        let same = |(state, _, _): &(String, String, Instant)| {
+            same_secret(state.as_bytes(), back.state.as_bytes())
+        };
+        let found = open.iter().position(same);
+        found.map(|at| open.remove(at).1)
+    };
+    let mut worked = false;
+    // Any web page can open this address, so a wrong state changes nothing.
+    if let Some(secret) = secret {
+        let answer = add::signed_in(&app.hub, &back.code, &secret).await;
+        worked = answer.is_ok();
+        let mut signing_in = app.signing_in.lock().unwrap_or_else(|e| e.into_inner());
+        signing_in.came_back += 1;
+        signing_in.problem = answer.err().map(|e| format!("{e:#}"));
+    }
+    let text = match worked {
+        true => include_str!("../ui/signed-in.html"),
+        false => include_str!("../ui/not-signed-in.html"),
+    };
+    page("text/html; charset=utf-8", text).await.into_response()
+}
+
+fn not_joined(app: &App) -> Api<()> {
+    if app.guest.is_some() {
+        return Err(anyhow::anyhow!("the AIs run on the other computer, so add it there").into());
+    }
+    Ok(())
+}
+
+async fn add_ai(
+    State(app): State<Shared>,
+    Extension(role): Extension<Role>,
+    Json(wanted): Json<add::Wanted>,
+) -> Api {
+    owner_only(role)?;
+    not_joined(&app)?;
+    let added = add::add(&app.hub, wanted).await?;
+    app.signing_in
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .problem = None;
+    Ok(Json(added))
+}
+
+async fn ai_models(
+    State(app): State<Shared>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<String>,
+) -> Api {
+    owner_only(role)?;
+    Ok(Json(add::models(&app.hub.config(), &id).await?))
+}
+
+async fn remove_ai(
+    State(app): State<Shared>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<String>,
+) -> Api {
+    owner_only(role)?;
+    add::remove(&app.hub, &id)?;
     Ok(Json(json!({})))
 }
 

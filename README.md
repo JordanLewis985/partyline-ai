@@ -9,7 +9,8 @@
 - **Chats can ask each other.** Say "ask my ChatGPT chat about the logo what we decided", and Claude sends the question there and comes back with the answer.
 - **Pipelines.** Give each AI its own step: ChatGPT drafts, Claude reviews, ChatGPT finishes. You can check a step before the next one starts.
 - **Rooms for everyone at once.** Write once and both answer, or let them discuss something with each other.
-- **No API keys.** Partyline uses the Claude and ChatGPT programs already on your computer, signed in to your own accounts.
+- **No API keys for Claude and ChatGPT.** Partyline uses their programs on your computer, signed in to your own accounts.
+- **Any other AI too.** Press **Add an AI** for Gemini, Grok, OpenRouter, DeepSeek, Mistral or a model that runs on your own computer.
 - **Works from their own apps too.** Partyline is also an MCP server. In a Claude chat, say "ask ChatGPT what it thinks", or the other way round.
 - **Several computers.** Join them with an invite code, on the same Wi-Fi or across the internet. The link is encrypted end to end and needs no router setup.
 - **Small and quick.** One Rust program. A message reaches everyone in the room in a few milliseconds, so the only wait is for the AI itself.
@@ -87,29 +88,20 @@ The first computer has to be on. Partyline uses [iroh](https://www.iroh.computer
 
 ## Other AIs and local models
 
-Anything with an OpenAI-style address works, such as [Ollama](https://ollama.com), LM Studio, Gemini, Grok or OpenRouter. You can chat with it, put it in rooms and pipelines, and your Claude and ChatGPT chats can ask it things. It cannot message other chats by itself. Close Partyline with `partyline stop`, then add an entry under `agents` in `~/.partyline/config.json`:
+Press **+ Add an AI** at the bottom left.
 
-```json
-"llama": {
-  "kind": "openai",
-  "label": "Llama",
-  "base_url": "http://localhost:11434/v1",
-  "model": "llama3.2"
-}
-```
+- **On this computer.** Models in [Ollama](https://ollama.com), LM Studio, Jan, llama.cpp and KoboldCpp are found by themselves while that program is running. Press **Add** and write. They are free and private, and need no key.
+- **Gemini, Grok, DeepSeek, Mistral.** Follow the link to make a key and paste it. Partyline tries the key and says what is wrong if it does not work. These keys are separate from a Gemini or Grok subscription. Google has a free tier; the others want you to buy credit first.
+- **OpenRouter.** Sign in and allow Partyline, without copying a key. It starts with their free models, which have a daily limit. **Another model** adds any other one they have.
+- **Another one.** Anything with an OpenAI-compatible address.
 
-For the others, change the address and the model. By their documentation, these work the same way:
+You can chat with these AIs, put them in rooms and pipelines, and your Claude and ChatGPT chats can ask them things. They answer in words only and cannot message other chats by themselves. Your existing chats in the Gemini and Grok apps do not show up here.
 
-| | `base_url` | `model`, for example | Key |
-|---|---|---|---|
-| Ollama | `http://localhost:11434/v1` | `qwen3:8b` | none |
-| LM Studio | `http://localhost:1234/v1` | the name LM Studio shows | none |
-| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-helium` | from Google AI Studio |
-| Grok | `https://api.grok.com/v1` | `grok-4.7` | from the xAI console, paid |
+**Settings** is where you choose another model, switch an AI off or remove it. Removing it deletes its key from Partyline too. To make the key itself useless, delete it on the page where you made it.
 
-Your existing chats in the Gemini and Grok apps do not show up here.
+Keys are kept in `keys.json` in the `.partyline` folder. On Windows they are encrypted for your Windows account, on a Mac and Linux only your account can read the file. If you would rather keep a key in an environment variable, run `partyline stop` and put `"api_key_env": "ITS_NAME"` with that AI in `config.json`.
 
-If the service needs a key, put it in an environment variable and add its name: `"api_key_env": "OPENROUTER_API_KEY"`. Partyline never writes the key to disk.
+Ollama only lets a model remember about 4,000 tokens on graphics cards with less than 24 GB. If it forgets the start of a chat, raise the context length in Ollama's settings.
 
 ## Safety
 
