@@ -95,7 +95,7 @@ Press **+ Add an AI** at the bottom left.
 - **OpenRouter.** Sign in and allow Partyline, without copying a key. It starts with their free models, which have a daily limit. **Another model** adds any other one they have.
 - **Another one.** Anything with an OpenAI-compatible address.
 
-You can chat with these AIs, put them in rooms and pipelines, and your Claude and ChatGPT chats can ask them things. They answer in words only and cannot message other chats by themselves. Your existing chats in the Gemini and Grok apps do not show up here.
+You can chat with these AIs, put them in rooms and pipelines, and your Claude and ChatGPT chats can ask them things. In a chat of their own they can also message your other chats, just like Claude and ChatGPT: say "ask ChatGPT what it thinks". That needs a model that can use tools. Most new ones can, but small local ones are not always good at it. Your existing chats in the Gemini and Grok apps do not show up here.
 
 **Settings** is where you choose another model, switch an AI off or remove it. Removing it deletes its key from Partyline too. To make the key itself useless, delete it on the page where you made it.
 

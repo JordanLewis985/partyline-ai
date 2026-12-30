@@ -11,7 +11,7 @@ use rmcp::schemars::{self, JsonSchema};
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::hub::{Chat, Hub};
 use crate::ops::{self, Call, Op};
@@ -462,6 +462,24 @@ impl ServerHandler for ChatTools {
             Implementation::new("partyline", env!("CARGO_PKG_VERSION")).with_title("Partyline"),
         )
     }
+}
+
+/// The same tools in the form that other AI servers want them.
+pub fn chat_tools() -> Vec<Value> {
+    let tools = ChatTools::tool_router().list_all();
+    let functions = tools.into_iter().map(|tool| {
+        let mut wants = Value::Object((*tool.input_schema).clone());
+        // Not every service knows these.
+        for extra in ["$schema", "title"] {
+            wants.as_object_mut().map(|w| w.remove(extra));
+        }
+        json!({ "type": "function", "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": wants,
+        } })
+    });
+    functions.collect()
 }
 
 fn tool_result(result: Result<Value>) -> CallToolResult {

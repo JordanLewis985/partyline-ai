@@ -39,7 +39,7 @@ const CHAT_TURN_LIMIT: Duration = Duration::from_secs(12 * 60);
 const APP_TURN_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How much of the room a fresh AI is shown.
 const HISTORY_MESSAGES: usize = 80;
-const SAID_NOTHING: &str = "Your last message came through empty. Write it to the room again.";
+const SAID_NOTHING: &str = "Your last message came through empty. Write your answer again, in words, from what you already have.";
 /// Two messages of the greatest length always fit.
 const HISTORY_BYTES: usize = 400_000;
 /// How many AIs may write at the same moment, and how many programs may stay
@@ -294,7 +294,8 @@ async fn work(
                         return Ok(text);
                     }
                     Err(e) if hub.lost_past(&room, &e).await => session = None,
-                    Err(_) if !fresh => {
+                    // A message that went to another chat must not go twice.
+                    Err(_) if !fresh && !hub.sent_from(&room, trigger) => {
                         session = None;
                         fresh = true;
                     }
@@ -473,7 +474,7 @@ const CHAT_TOOLS: &str = "partyline_chats";
 
 const MOVED: &str = "A note from Partyline, the app you are in now: this chat was carried over from your own app. What you could do there and who you could reach no longer holds, whatever you said about it earlier. From now on this holds:";
 
-/// How the AI in a chat can reach other AIs. Empty when it cannot.
+/// How the AI in a chat can reach other AIs.
 fn reach(hub: &Hub, chat: &Chat, config: &AgentConfig) -> String {
     let settings = hub.config();
     let human = &settings.human_name;
@@ -483,25 +484,28 @@ fn reach(hub: &Hub, chat: &Chat, config: &AgentConfig) -> String {
         .filter(|(other, a)| a.enabled && **other != chat.agent)
         .map(|(other, a)| format!("{} (\"{other}\")", a.label))
         .collect();
-    // Other AI servers get no tools.
-    if config.kind == AgentKind::Openai {
-        String::new()
-    } else {
-        format!(
-            "You can talk to other AIs directly, right from this chat, and get their answers. These are on now: {others}. Do not tell {human} that you cannot reach another AI or another chat, and do not ask {human} to copy messages back and forth. When {human} says something like \"ask ChatGPT\", \"tell Claude\" or \"what does ChatGPT think\", do it with your tool message_chat:\n\
+    format!(
+        "You can talk to other AIs directly, right from this chat, and get their answers. These are on now: {others}. Do not tell {human} that you cannot reach another AI or another chat, and do not ask {human} to copy messages back and forth. When {human} says something like \"ask ChatGPT\", \"tell Claude\" or \"what does ChatGPT think\", do it with your tool message_chat:\n\
 - Normally give only the name of the AI. That starts a new chat with it. To go on in that chat later, give its id.\n\
 - When {human} means a certain chat that exists, give its title or id. That can be one in the ChatGPT app or in Claude Code as well. The AI there remembers what was said in it. Your tool list_chats shows them all. Never put a question in a chat that has nothing to do with it.\n\
 Never say what another AI thinks or said without having asked it: that would be made up. The other AI does not see this chat, so give it everything it needs, and tell {human} what came out of it. You can go back and forth a few times when that helps. Every message uses up {human}'s subscription, so do this when {human} asks for it or when it is clearly needed.\n\n",
-            others = if others.is_empty() {
-                format!(
-                    "only you, {}, so just the other chats with you",
-                    config.label
-                )
-            } else {
-                others.join(", ")
-            },
-        )
-    }
+        others = if others.is_empty() {
+            format!(
+                "only you, {}, so just the other chats with you",
+                config.label
+            )
+        } else {
+            others.join(", ")
+        },
+    )
+}
+
+/// The same for a model that cannot use tools.
+fn out_of_reach(hub: &Hub) -> String {
+    let human = &hub.config().human_name;
+    format!(
+        "You cannot reach other AIs or other chats from here, because your model cannot use tools. When {human} asks for that, say so, and that {human} can choose another model in Settings. Never say what another AI thinks or said: that would be made up.\n\n"
+    )
 }
 
 /// For one turn in a chat from Claude Code, where it has its tools otherwise.
@@ -519,8 +523,12 @@ Your other tools are not available for this answer: you cannot open files, run c
 }
 
 fn chat_prompt(hub: &Hub, chat: &Chat, config: &AgentConfig) -> String {
-    let human = &hub.config().human_name;
     let reach = reach(hub, chat, config);
+    chat_prompt_with(hub, chat, config, &reach)
+}
+
+fn chat_prompt_with(hub: &Hub, chat: &Chat, config: &AgentConfig, reach: &str) -> String {
+    let human = &hub.config().human_name;
     let mut text = format!(
         "You are {label}, in a one-to-one chat with {human}, who is the person you work for. The chat is in an app called Partyline, where {human} has separate chats with several AIs next to each other.\n\n\
 Answer the way you normally would in a chat: get to the point, keep it as short as the question allows, and use Markdown where it helps.\n\n\
@@ -537,17 +545,26 @@ Apart from that you have no tools here: you cannot open files, run commands or b
 enum Session {
     Claude(Box<claude::Claude>),
     Chatgpt(Box<chatgpt::Chatgpt>),
-    Openai(openai::Openai),
+    Openai(Box<openai::Openai>),
 }
 
 impl Session {
-    async fn open(hub: &Hub, room: &str, id: &str, config: &AgentConfig) -> Result<Self> {
+    async fn open(hub: &Arc<Hub>, room: &str, id: &str, config: &AgentConfig) -> Result<Self> {
         let chat = hub.chat(room);
         let system = match &chat {
             Some(chat) if chat.original => original_prompt(hub, chat, config),
             Some(chat) => chat_prompt(hub, chat, config),
             None => system_prompt(hub, id, config),
         };
+        if config.kind == AgentKind::Openai {
+            let reach = chat.map(|chat| openai::Reach {
+                without: chat_prompt_with(hub, &chat, config, &out_of_reach(hub)),
+                hub: hub.clone(),
+                chat,
+            });
+            let ai = openai::Openai::open(id, config, system, reach)?;
+            return Ok(Session::Openai(Box::new(ai)));
+        }
         let extra = chat.map(|chat| Extra {
             url: format!("http://127.0.0.1:{}/chat-mcp", hub.config().port),
             key: hub.chat_key(&chat.id),
@@ -562,7 +579,7 @@ impl Session {
             AgentKind::Chatgpt => Session::Chatgpt(Box::new(
                 chatgpt::Chatgpt::open(config, &system, extra).await?,
             )),
-            AgentKind::Openai => Session::Openai(openai::Openai::open(id, config, system)?),
+            AgentKind::Openai => unreachable!("it was opened above"),
         })
     }
 

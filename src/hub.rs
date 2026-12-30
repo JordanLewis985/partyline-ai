@@ -593,6 +593,14 @@ impl Hub {
         }
     }
 
+    /// Whether a message went from this chat to another one since then.
+    pub fn sent_from(&self, room: &str, since: u64) -> bool {
+        let messages = self.messages_after(room, since, usize::MAX);
+        messages
+            .iter()
+            .any(|m| m.kind == Kind::System && m.chat.is_some())
+    }
+
     pub fn create_room(&self, name: &str) -> Result<String> {
         let name = clean_room(name)?;
         let mut inner = self.lock();

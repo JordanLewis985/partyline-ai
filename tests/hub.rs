@@ -33,7 +33,31 @@ impl Drop for Hub {
 
 /// A pretend AI server. It answers with what its "model" is told to say.
 async fn pretend_ai() -> String {
-    async fn chat(Json(body): Json<Value>) -> String {
+    use axum::http::StatusCode;
+    async fn chat(Json(body): Json<Value>) -> Result<String, (StatusCode, String)> {
+        let has_tools = body["tools"].is_array();
+        if body["model"] == "toolless" && has_tools {
+            let text = r#"{"error":{"message":"toolless does not support tools"}}"#;
+            return Err((StatusCode::BAD_REQUEST, text.into()));
+        }
+        let first = body["messages"].as_array().unwrap().last().unwrap()["role"] == "user";
+        let text = body["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        let reaches =
+            body["model"] == "reacher" || body["model"] == "limited" && text.contains("ask bob");
+        if reaches && has_tools && first {
+            // In pieces, the way real servers send it.
+            let function = json!({ "name": "message_chat", "arguments": "{\"chat\":\"bob\"," });
+            let one = json!([{ "index": 0, "id": "c1", "type": "function", "function": function, "extra_content": { "signature": "s" } }]);
+            let two =
+                json!([{ "index": 0, "function": { "arguments": "\"message\":\"hello bob\"}" } }]);
+            let line = |calls| {
+                format!(
+                    "data: {}\n\n",
+                    json!({ "choices": [{ "delta": { "tool_calls": calls } }] })
+                )
+            };
+            return Ok([line(one), line(two), "data: [DONE]\n\n".into()].concat());
+        }
         let model = body["model"].as_str().unwrap_or_default().to_string();
         let last = body["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
@@ -47,6 +71,23 @@ async fn pretend_ai() -> String {
             "shy" if last.contains("came through empty") => "sorry, hello".into(),
             "shy" => String::new(),
             "mute" => String::new(),
+            "reacher" if !first => {
+                let messages = body["messages"].as_array().unwrap();
+                let asked = &messages[messages.len() - 2]["tool_calls"][0];
+                assert_eq!(asked["extra_content"]["signature"], "s");
+                assert_eq!(messages.last().unwrap()["tool_call_id"], asked["id"]);
+                let result: Value = serde_json::from_str(&last).unwrap();
+                format!("bob says: {}", result["answer"].as_str().unwrap())
+            }
+            // Runs into its limit right after it sent something.
+            "limited" if !first => {
+                let text = r#"{"error":{"message":"slow down"}}"#;
+                return Err((StatusCode::TOO_MANY_REQUESTS, text.into()));
+            }
+            "toolless" => match body["messages"][0]["content"].as_str() {
+                Some(rules) if rules.contains("message_chat") => "I was told wrong".into(),
+                _ => "only words".into(),
+            },
             "slow" => {
                 tokio::time::sleep(Duration::from_secs(20)).await;
                 "too late".into()
@@ -61,7 +102,7 @@ async fn pretend_ai() -> String {
         };
         // Split in two, the way real servers send pieces.
         let (a, b) = answer.split_at(answer.len() / 2);
-        [a, b]
+        let pieces = [a, b]
             .iter()
             .map(|t| {
                 format!(
@@ -70,7 +111,8 @@ async fn pretend_ai() -> String {
                 )
             })
             .chain(["data: [DONE]\n\n".to_string()])
-            .collect()
+            .collect();
+        Ok(pieces)
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -1204,4 +1246,42 @@ async fn an_ai_is_added_with_a_key_and_removed_again() {
         .await
         .unwrap();
     assert!(text.contains("did not work"));
+}
+
+#[tokio::test]
+async fn an_added_ai_can_message_the_others() {
+    let hub = Hub::start("reacher", "b").await;
+    let chat = hub.new_chat("alice").await;
+    let ask = json!({ "room": chat, "text": "ask bob" });
+    hub.post("/api/messages", ask).await;
+    // What was sent to the other chat is written down as well.
+    let messages = hub.wait_for(&chat, 3).await;
+    assert_eq!(messages[2]["text"], "bob says: b read 1 lines");
+    let state = hub.get("/api/state").await;
+    let chats = state["chats"].as_array().unwrap();
+    let with_bob = chats.iter().find(|c| c["agent"] == "bob").unwrap();
+    let there = hub.messages(with_bob["id"].as_str().unwrap()).await;
+    assert_eq!(there[0]["text"], "hello bob");
+
+    // A model without tools still answers, and is not told that it has them.
+    let hub = Hub::start("toolless", "b").await;
+    let chat = hub.new_chat("alice").await;
+    let ask = json!({ "room": chat, "text": "hi" });
+    hub.post("/api/messages", ask).await;
+    assert_eq!(hub.wait_for(&chat, 2).await[1]["text"], "only words");
+
+    // When it goes wrong halfway, the other chat does not get it twice.
+    let hub = Hub::start("limited", "b").await;
+    let chat = hub.new_chat("alice").await;
+    for (text, count) in [("hi", 2), ("ask bob", 5)] {
+        let ask = json!({ "room": chat, "text": text });
+        hub.post("/api/messages", ask).await;
+        hub.wait_for(&chat, count).await;
+    }
+    let messages = hub.messages(&chat).await;
+    let last = messages.last().unwrap()["text"].as_str().unwrap();
+    assert!(last.contains("could not answer") && last.contains("slow down"));
+    let state = hub.get("/api/state").await;
+    let chats = state["chats"].as_array().unwrap().iter();
+    assert_eq!(chats.filter(|c| c["agent"] == "bob").count(), 1);
 }

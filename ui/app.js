@@ -373,14 +373,10 @@ function drawEmpty() {
   const addOne = !state.guest && !info.joined
     && h("p", {}, h("button", { className: "secondary", onclick: () => addDialog().catch(showProblem) }, "Add another AI"));
   if (own) {
-    // One of the apps that could ask it something.
-    const app = enabled().find((a) => a.found && a.kind !== "openai");
     return h("div", { className: "empty" },
       h("h2", {}, `New chat with ${own.label}`),
-      own.kind === "openai"
-        ? h("p", {}, `Only you and ${own.label} are in it.${app ? ` Your other AIs can ask it something too: write “ask ${own.label} what it thinks” in a chat with ${app.label}.` : ""}`)
-        : own.found
-        ? h("p", {}, `Only you and ${own.label} are in it. It can still talk to your other AIs and chats: write “ask ${enabled().find((a) => a.id !== own.id)?.label || own.label} what it thinks”, or “ask my chat about the logo what we decided”.`)
+      own.found
+        ? h("p", {}, `Only you and ${own.label} are in it. It can still talk to your other AIs and chats: write “ask ${enabled().find((a) => a.id !== own.id)?.label || own.label} what it thinks”, or “ask my chat about the logo what we decided”.${own.kind === "openai" ? " This needs a model that can use tools." : ""}`)
         : h("p", {}, `${own.label} was not found on this computer. Install the app and sign in, or switch it off in Settings.`),
       !own.found && addOne);
   }

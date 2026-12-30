@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use crate::config::{AgentConfig, AgentKind};
 use crate::hub::{
     Chat, Event, GUEST_MARK, Hub, Kind, MAIN_ROOM, Message, NewMessage, Reader, Via, clean_room,
     is_chat,
@@ -19,6 +20,8 @@ use crate::pipeline::RunState;
 /// ChatGPT gives up on a tool after 60 seconds, so waiting stops before that.
 pub const LONGEST_WAIT: u64 = 50;
 const HISTORY: usize = 30;
+const MOST_CHATS: usize = 80;
+const FEW_CHATS: usize = 20;
 /// How long one chat waits for another.
 const CHAT_WAIT: Duration = Duration::from_secs(240);
 
@@ -302,7 +305,7 @@ pub async fn run(hub: &Arc<Hub>, call: Call, computer: Option<&str>) -> Result<V
         Op::Chats | Op::MessageChat { .. } | Op::ChatAnswer { .. } if computer.is_some() => {
             bail!("chats can only be reached from the computer they are on")
         }
-        Op::Chats => Ok(list_chats(hub, own.as_deref()).await),
+        Op::Chats => Ok(list_chats(hub, own.as_deref(), MOST_CHATS).await),
         Op::MessageChat { chat, text } => {
             let (chat, fresh) = reach_chat(hub, &chat, &text).await?;
             if own.is_some() && own == original_id(&chat) {
@@ -378,7 +381,13 @@ pub async fn run(hub: &Arc<Hub>, call: Call, computer: Option<&str>) -> Result<V
 /// What the AI in a chat can do: see the other chats and send them a message.
 pub async fn run_in_chat(hub: &Arc<Hub>, own: &Chat, op: Op) -> Result<Value> {
     match op {
-        Op::Chats => Ok(list_chats(hub, Some(&own.id)).await),
+        Op::Chats => {
+            // A model on this computer often remembers very little.
+            let kind = hub.config().agents.get(&own.agent).map(|a| a.kind);
+            let small = kind == Some(AgentKind::Openai);
+            let most = if small { FEW_CHATS } else { MOST_CHATS };
+            Ok(list_chats(hub, Some(&own.id), most).await)
+        }
         Op::MessageChat { chat, text } => {
             if !hub.is_busy(&own.id, &own.agent) {
                 bail!("this chat was stopped");
@@ -480,7 +489,7 @@ async fn app_chats(hub: &Hub) -> Vec<Reachable> {
     chats.into_iter().flatten().filter(not_open).collect()
 }
 
-async fn list_chats(hub: &Hub, own: Option<&str>) -> Value {
+async fn list_chats(hub: &Hub, own: Option<&str>, most: usize) -> Value {
     let agents = hub.config().agents;
     // First, because it also looks what the open ones are called now.
     let mut chats = app_chats(hub).await;
@@ -491,9 +500,13 @@ async fn list_chats(hub: &Hub, own: Option<&str>) -> Value {
     };
     chats.retain(|c| !is_own(c));
     chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
+    let older = match chats.len() > most {
+        true => " There are older ones too, and message_chat finds those by their title.",
+        false => "",
+    };
     let chats: Vec<Value> = chats
         .iter()
-        .take(80)
+        .take(most)
         .map(|c| {
             let label = agents.get(&c.agent).map_or(&c.agent, |a| &a.label);
             json!({ "chat": c.id, "title": c.title, "with": label })
@@ -502,7 +515,7 @@ async fn list_chats(hub: &Hub, own: Option<&str>) -> Value {
     json!({
         "chats": chats,
         "new_chat_with": hub.live_agents(),
-        "note": "Newest first. Send to one of these with message_chat, or give it only the name of an AI to start a new chat.",
+        "note": format!("Newest first. Send to one of these with message_chat, or give it only the name of an AI to start a new chat.{older}"),
     })
 }
 
@@ -532,7 +545,18 @@ async fn reach_chat(hub: &Hub, wanted: &str, text: &str) -> Result<(Chat, bool)>
             Some(chat) => Some(chat),
             None => match by_title(&chats, &lower, true)? {
                 Some(chat) => Some(chat),
-                None => by_title(&chats, &lower, false)?,
+                None => {
+                    // "Qwen" is the AI and not a chat that is about it.
+                    let near = |a: &AgentConfig| {
+                        lower.chars().count() > 2 && a.label.to_lowercase().contains(&lower)
+                    };
+                    let agents = config.agents.iter().filter(|(_, a)| a.enabled);
+                    let near: Vec<_> = agents.filter(|(_, a)| near(a)).collect();
+                    if let [(agent, _)] = near[..] {
+                        return Ok((hub.create_chat(agent, text, None)?, true));
+                    }
+                    by_title(&chats, &lower, false)?
+                }
             },
         };
     }
